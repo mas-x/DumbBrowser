@@ -185,11 +185,18 @@ class MainActivity : ComponentActivity() {
 
         // Support "download links to save to device" via Android's DownloadManager.
         webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+            val guessedFileName = sanitizeFileName(guessFileName(url, contentDisposition, mimetype))
+            if (shouldIgnoreGoogleAuthCookieDownload(url, guessedFileName)) {
+                // Google auth uses an internal Cookie.bin artifact; downloading it breaks sign-in flow.
+                return@setDownloadListener
+            }
+
             startDownload(
                 url = url,
                 userAgent = userAgent,
                 contentDisposition = contentDisposition,
-                mimetype = mimetype
+                mimetype = mimetype,
+                fileNameOverride = guessedFileName
             )
         }
 
@@ -317,6 +324,7 @@ class MainActivity : ComponentActivity() {
         userAgent: String? = null,
         contentDisposition: String? = null,
         mimetype: String? = null,
+        fileNameOverride: String? = null,
     ) {
         if (url.isEmpty()) return
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
@@ -330,8 +338,7 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        val guessedFileName = guessFileName(url, contentDisposition, mimetype)
-        val fileName = sanitizeFileName(guessedFileName)
+        val fileName = fileNameOverride ?: sanitizeFileName(guessFileName(url, contentDisposition, mimetype))
         if (fileName.isBlank()) return
 
         val needsPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
@@ -417,6 +424,15 @@ class MainActivity : ComponentActivity() {
         dm.enqueue(request)
 
         Toast.makeText(this, "Downloading $fileName", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shouldIgnoreGoogleAuthCookieDownload(url: String, fileName: String): Boolean {
+        if (!fileName.equals("cookie.bin", ignoreCase = true)) return false
+
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+
+        return host == "accounts.google.com" || host.endsWith(".accounts.google.com")
     }
 
     private fun isBlockedHost(host: String?): Boolean {
