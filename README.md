@@ -53,6 +53,25 @@ From the project root:
 
 Then run the app from Android Studio.
 
+## CI/CD (GitHub Actions)
+This repo includes a GitHub Actions workflow that automatically builds a **debug APK** on code changes.
+
+- Workflow file: `.github/workflows/android-debug-apk.yml`
+- Runs on:
+  - `push` to `main` or `master`
+  - `workflow_dispatch` (manual)
+  - `pull_request` (builds and uploads artifacts; it skips creating a GitHub Release)
+- What it builds: `./gradlew assembleDebug` (no signing secrets needed for debug builds)
+- Outputs:
+  - GitHub Actions artifact: `app-debug-apk`
+  - GitHub Release upload (on non-PR events): APK asset(s) created with a tag like `debug-apk-<run_id>-<attempt>`
+
+To install on your device without ADB:
+
+- Open the repo’s **Releases** page and download the latest debug APK from the workflow-created release.
+- Or open a specific **Actions** run and download the `app-debug-apk` artifact.
+- Then tap the APK on your phone to install (you may need to allow “install unknown apps” for your downloader).
+
 ## Project structure
 
 - App code lives in `app/`
