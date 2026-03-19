@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">DumbBrowser</string>
+    <string name="address_hint">Enter URL</string>
+    <string name="blocked_text">This site is blocked 🚫</string>
+</resources>

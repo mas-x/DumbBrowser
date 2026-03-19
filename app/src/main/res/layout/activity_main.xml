@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:fitsSystemWindows="true"
+    android:background="#000000">
+
+    <EditText
+        android:id="@+id/address_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="@string/address_hint"
+        android:inputType="textWebEditText"
+        android:imeOptions="actionGo"
+        android:singleLine="true"
+        android:autofillHints="url"
+        android:textAllCaps="false"
+        android:capitalize="none"
+        android:padding="12dp"
+        android:textColor="@color/white"
+        android:textColorHint="#88FFFFFF"
+        android:background="@android:color/transparent" />
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <WebView
+            android:id="@+id/web_view"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <TextView
+            android:id="@+id/blocked_message"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:text="@string/blocked_text"
+            android:textColor="@color/white"
+            android:textSize="18sp"
+            android:background="#66000000"
+            android:visibility="gone" />
+    </FrameLayout>
+</LinearLayout>
+
