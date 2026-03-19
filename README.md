@@ -35,7 +35,8 @@ The app blocks these hostnames (including subdomains):
   - `allowFileAccess = false`
   - `allowContentAccess = false`
   - file chooser is blocked (`onShowFileChooser` returns without returning files)
-- `INTERNET` permission is the only permission declared.
+- Direct file links are downloaded to the device using Android `DownloadManager` (saved in the system `Downloads` folder).
+- `INTERNET` is required; on Android < 10, the app may request `WRITE_EXTERNAL_STORAGE` to complete downloads.
 
 ## Build & run
 

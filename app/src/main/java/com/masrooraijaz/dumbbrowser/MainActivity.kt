@@ -1,12 +1,18 @@
 package com.masrooraijaz.dumbbrowser
 
+import android.Manifest
+import android.app.DownloadManager
 import android.net.Uri
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Build
+import android.os.Environment
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.MimeTypeMap
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -14,16 +20,23 @@ import android.webkit.WebView
 import android.webkit.WebChromeClient
 import android.webkit.WebViewClient
 import android.webkit.ValueCallback
+import android.webkit.URLUtil
 import android.widget.EditText
+import android.widget.Toast
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.OnBackPressedCallback
+import androidx.core.content.ContextCompat
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private lateinit var addressBar: EditText
     private lateinit var webView: WebView
     private lateinit var blockedMessage: TextView
+    private var pendingDownload: PendingDownload? = null
+    private lateinit var requestWriteStoragePermissionLauncher: ActivityResultLauncher<String>
 
     private val blockedDomains = listOf(
         "instagram.com",
@@ -36,6 +49,27 @@ class MainActivity : ComponentActivity() {
         "snapchat.com",
     )
 
+    private data class PendingDownload(
+        val url: String,
+        val userAgent: String?,
+        val contentDisposition: String?,
+        val mimetype: String?,
+        val fileName: String,
+    )
+
+    private companion object {
+        private val likelyDownloadExtensions = setOf(
+            // Documents / archives
+            "pdf", "zip", "rar", "7z", "tar", "gz", "bz2",
+            "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv",
+            // Media / binaries
+            "mp3", "wav", "ogg", "mp4", "mkv", "avi", "mov",
+            "apk",
+            // Images
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "svg",
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -43,6 +77,22 @@ class MainActivity : ComponentActivity() {
         addressBar = findViewById(R.id.address_bar)
         webView = findViewById(R.id.web_view)
         blockedMessage = findViewById(R.id.blocked_message)
+
+        requestWriteStoragePermissionLauncher =
+            registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                val pending = pendingDownload
+                pendingDownload = null
+
+                if (granted && pending != null) {
+                    enqueueDownload(pending)
+                } else if (!granted) {
+                    Toast.makeText(
+                        this,
+                        "Storage permission denied; download canceled.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
 
         setupWebView()
         setupAddressBar()
@@ -131,6 +181,16 @@ class MainActivity : ComponentActivity() {
                 filePathCallback?.onReceiveValue(null)
                 return true
             }
+        }
+
+        // Support "download links to save to device" via Android's DownloadManager.
+        webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+            startDownload(
+                url = url,
+                userAgent = userAgent,
+                contentDisposition = contentDisposition,
+                mimetype = mimetype
+            )
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -223,8 +283,16 @@ class MainActivity : ComponentActivity() {
             return true
         }
 
-        if (isBlockedHost(uri?.host)) {
+        val nonNullUri = uri ?: return true
+
+        if (isBlockedHost(nonNullUri.host)) {
             showBlocked()
+            return true
+        }
+
+        // If this looks like a direct file URL, download it instead of trying to render it in WebView.
+        if (isLikelyDownloadUri(nonNullUri)) {
+            startDownload(url = url)
             return true
         }
 
@@ -232,6 +300,123 @@ class MainActivity : ComponentActivity() {
         hideBlocked()
         addressBar.setText(url)
         return false
+    }
+
+    private fun isLikelyDownloadUri(uri: Uri): Boolean {
+        // Heuristic: direct file extensions and common "download" query flags.
+        val query = uri.encodedQuery ?: return false
+        if (query.contains("download=", ignoreCase = true) || query.contains("dl=", ignoreCase = true)) return true
+
+        val path = uri.path.orEmpty()
+        val ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return ext.isNotBlank() && likelyDownloadExtensions.contains(ext)
+    }
+
+    private fun startDownload(
+        url: String,
+        userAgent: String? = null,
+        contentDisposition: String? = null,
+        mimetype: String? = null,
+    ) {
+        if (url.isEmpty()) return
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+
+        // Only download http/https.
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
+        if (scheme != "http" && scheme != "https") return
+
+        if (isBlockedHost(uri.host)) {
+            showBlocked()
+            return
+        }
+
+        val guessedFileName = guessFileName(url, contentDisposition, mimetype)
+        val fileName = sanitizeFileName(guessedFileName)
+        if (fileName.isBlank()) return
+
+        val needsPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+        val hasPermission =
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+
+        if (needsPermission && !hasPermission) {
+            pendingDownload = PendingDownload(
+                url = url,
+                userAgent = userAgent,
+                contentDisposition = contentDisposition,
+                mimetype = mimetype,
+                fileName = fileName
+            )
+            requestWriteStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+
+        enqueueDownload(
+            PendingDownload(
+                url = url,
+                userAgent = userAgent,
+                contentDisposition = contentDisposition,
+                mimetype = mimetype,
+                fileName = fileName
+            )
+        )
+    }
+
+    private fun guessFileName(url: String, contentDisposition: String?, mimetype: String?): String {
+        val guessed = URLUtil.guessFileName(url, contentDisposition, mimetype)
+        return if (guessed.isNotBlank()) guessed else (uriSafeLastPathSegment(url) ?: "download")
+    }
+
+    private fun uriSafeLastPathSegment(url: String): String? {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
+        return uri.lastPathSegment?.takeIf { it.isNotBlank() }
+    }
+
+    private fun sanitizeFileName(name: String): String {
+        // Avoid directory traversal and path separators.
+        return name.replace(Regex("[\\\\/]+"), "_")
+    }
+
+    private fun enqueueDownload(pending: PendingDownload) {
+        val uri = Uri.parse(pending.url)
+        val fileName = pending.fileName
+
+        val request = DownloadManager.Request(uri).apply {
+            // Set MIME type when possible; DownloadManager is fine even if null/blank.
+            val mime = pending.mimetype?.takeIf { it.isNotBlank() }
+                ?: MimeTypeMap.getSingleton()
+                    .getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase(Locale.ROOT))
+            if (!mime.isNullOrBlank()) setMimeType(mime)
+
+            setTitle(fileName)
+            setDescription(uri.toString())
+
+            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            setAllowedOverRoaming(true)
+            setAllowedOverMetered(true)
+            setAllowedNetworkTypes(
+                DownloadManager.Request.NETWORK_WIFI or DownloadManager.Request.NETWORK_MOBILE
+            )
+
+            // Save to system Downloads folder.
+            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+
+            // Best-effort: preserve cookies if the server requires them.
+            val cookie = runCatching { CookieManager.getInstance().getCookie(pending.url) }.getOrNull()
+            if (!cookie.isNullOrBlank()) {
+                addRequestHeader("Cookie", cookie)
+            }
+
+            // Best-effort: preserve UA.
+            if (!pending.userAgent.isNullOrBlank()) {
+                addRequestHeader("User-Agent", pending.userAgent)
+            }
+        }
+
+        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        dm.enqueue(request)
+
+        Toast.makeText(this, "Downloading $fileName", Toast.LENGTH_SHORT).show()
     }
 
     private fun isBlockedHost(host: String?): Boolean {
